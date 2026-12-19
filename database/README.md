@@ -41,15 +41,17 @@ Expected: one deal at 82.00, then 8 numbered errors (the database refusing bad d
 - status is one of `negotiating`, `deal_reached`, `no_deal`, `expired`
 - currency is a 3-letter uppercase code; prices are never negative
 
-## Decided
+## Decided (with Daniel)
 
-- Expiry is enforced by the backend before calling the agent (agreed with Daniel).
+- Expiry is enforced by the backend before calling the agent.
+- v1 only accepts or rejects; counteroffers come later. **To do in the schema:** remove `counter` from `act`.
+- `rule_fired` uses a fixed list of names (agreed in principle).
+- Acceptance rule: a buyer accepts at or below `max_price`, a seller at or above `min_price`, and an offer must satisfy both limits.
 
-## Open questions (do not block the skeleton)
+## Still open (do not block the skeleton)
 
-- How min and max apply per side (buyer accepts ≤ max, seller ≥ min?)
-- Does v1 ever counter? If not, `counter` can be removed from `act`.
-- A fixed list of `rule_fired` names with Daniel.
+- Are `min_price` and `max_price` both the user's own limits, or the seller's min and the buyer's max? If they belong to different sides, the `min ≤ max` rule is dropped.
+- The exact `rule_fired` names. Proposed: `accept_within_limits`, `reject_above_max`, `reject_below_min`. Once agreed, the schema will only accept these names.
 
 ## Added after the MVP
 
