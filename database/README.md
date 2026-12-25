@@ -30,28 +30,38 @@ psql "$SCRATCH_DATABASE_URL" -f schema_mvp.sql
 psql "$SCRATCH_DATABASE_URL" -f test_schema_mvp.sql
 ```
 
-Expected: one deal at 82.00, then 8 numbered errors (the database refusing bad data), then 0 offers and 0 decisions left after the cleanup delete.
+Expected: one deal at 82.00, then 10 numbered errors (the database refusing bad data), then a reject that leaves its negotiation open, then 0 offers and 0 decisions left after the cleanup delete.
 
 ## Rules the database enforces
 
 - min price ≤ max price
 - an offer id can be saved only once (duplicate protection)
 - at most one decision per offer
-- an accept or counter must have a price; a deal must have a final price
+- `act` is `accept` or `reject` (no `counter` in v1)
+- `rule_fired` is one of the agreed names (see below)
+- an accept must have a price; a deal must have a final price
 - status is one of `negotiating`, `deal_reached`, `no_deal`, `expired`
 - currency is a 3-letter uppercase code; prices are never negative
 
 ## Decided (with Daniel)
 
 - Expiry is enforced by the backend before calling the agent.
-- v1 only accepts or rejects; counteroffers come later. **To do in the schema:** remove `counter` from `act`.
-- `rule_fired` uses a fixed list of names (agreed in principle).
-- Acceptance rule: a buyer accepts at or below `max_price`, a seller at or above `min_price`, and an offer must satisfy both limits.
+- `side` in the agent's JSON is the agent's side, which is `negotiations.user_side`. `offers.side` is the side that made the offer (the counterpart).
+- `min_price` and `max_price` are both the user's own limits, so the min ≤ max rule stays. A buyer accepts at or below `max_price`; a seller accepts at or above `min_price`.
+- v1 only accepts or rejects. A reject refuses the current offer and the negotiation stays open; `no_deal` is a separate outcome when the negotiation ends.
+- `rule_fired` names, shared by the agent and the backend:
 
-## Still open (do not block the skeleton)
+| Name | When |
+|---|---|
+| `accept_within_limits` | The offer is inside the user's limit |
+| `reject_above_max` | Buyer side: the offer is above `max_price` |
+| `reject_below_min` | Seller side: the offer is below `min_price` |
+| `reject_expired` | The negotiation has expired |
+| `reject_currency_mismatch` | The offer's currency differs from the negotiation's |
 
-- Are `min_price` and `max_price` both the user's own limits, or the seller's min and the buyer's max? If they belong to different sides, the `min ≤ max` rule is dropped.
-- The exact `rule_fired` names. Proposed: `accept_within_limits`, `reject_above_max`, `reject_below_min`. Once agreed, the schema will only accept these names.
+## Still open
+
+- What ends a negotiation as `no_deal` (the user stops it, a turn limit, or something else)? Decide with the team in January; the status already exists, so no schema change is needed.
 
 ## Added after the MVP
 
