@@ -20,7 +20,8 @@
 --
 -- WHERE DANIEL'S JSON GOES
 --   IN  : negotiation_id, min_price, max_price, currency, expires_at -> negotiations
---         offer_id, side, turn, offer_price                          -> offers
+--         side (the AGENT's side, agreed with Daniel)                -> negotiations.user_side
+--         offer_id, turn, offer_price                                -> offers
 --   OUT : act, price, reason, rule_fired, full in/out JSON            -> agent_decisions
 --   Per negotiation: deal or no deal, final price                    -> negotiations
 --
@@ -89,19 +90,25 @@ CREATE TABLE negotiations (
     -- (and, through the cascades below, their offers and decisions) go too.
     user_id      INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
 
-    -- Is our user buying or selling? Decides how the limits are read
-    -- (still to confirm with Daniel: buyer accepts <= max, seller >= min?).
+    -- Is our user buying or selling? This is the "side" in Daniel's IN JSON:
+    -- the side the AGENT negotiates for (agreed with Daniel, Dec 2026).
+    -- Decides how the limits are read: a buyer accepts offers at or below
+    -- max_price, a seller accepts offers at or above min_price.
     user_side    TEXT NOT NULL CHECK (user_side IN ('buyer', 'seller')),
 
     -- Where the negotiation stands. Every new negotiation starts as
     -- 'negotiating'. The backend moves it to exactly one end state:
     --   deal_reached : the agent accepted an offer (final_price is then required)
-    --   no_deal      : it ended without a deal
+    --   no_deal      : it ended without a deal. A reject does NOT set this:
+    --                  a reject only refuses the current offer and the
+    --                  negotiation stays open (agreed with Daniel).
     --   expired      : expires_at passed before a deal
     status       TEXT NOT NULL DEFAULT 'negotiating'
                  CHECK (status IN ('negotiating', 'deal_reached', 'no_deal', 'expired')),
 
-    -- The user's hard limits (two of the four inputs the v1 agent needs).
+    -- The user's own hard limits (two of the four inputs the v1 agent needs).
+    -- Both belong to OUR user, not one per side (agreed with Daniel), so the
+    -- min_le_max rule below applies.
     -- CHECK (>= 0): prices can't be negative.
     min_price    NUMERIC(12,2) NOT NULL CHECK (min_price >= 0),
     max_price    NUMERIC(12,2) NOT NULL CHECK (max_price >= 0),
@@ -154,7 +161,9 @@ CREATE TABLE offers (
     -- ON DELETE CASCADE: deleting a negotiation deletes its offers.
     negotiation_id  UUID NOT NULL REFERENCES negotiations(id) ON DELETE CASCADE,
 
-    -- Which side made the offer ("side" in Daniel's JSON).
+    -- Which side MADE the offer: always the counterpart, i.e. the opposite of
+    -- negotiations.user_side. Note this is NOT the "side" in Daniel's JSON,
+    -- which is the agent's side (negotiations.user_side).
     side            TEXT NOT NULL CHECK (side IN ('buyer', 'seller')),
 
     -- Turn number in the negotiation: 1, 2, 3, ... (assigned by the backend).
@@ -194,21 +203,32 @@ CREATE TABLE agent_decisions (
     offer_id    TEXT NOT NULL UNIQUE REFERENCES offers(id) ON DELETE CASCADE,
 
     -- What the agent decided ("act" in the OUT JSON).
-    -- 'counter' is allowed in case v1 counters; if Daniel confirms it only
-    -- accepts or rejects, remove 'counter' from this list.
-    act         TEXT NOT NULL CHECK (act IN ('accept', 'reject', 'counter')),
+    -- v1 only accepts or rejects (agreed with Daniel). Counteroffers come
+    -- later: add 'counter' to this list with one ALTER TABLE when they do.
+    act         TEXT NOT NULL CHECK (act IN ('accept', 'reject')),
 
-    -- The price for an accept or counter ("price" in the OUT JSON).
+    -- The price for an accept ("price" in the OUT JSON).
     -- Empty for a reject.
     price       NUMERIC(12,2) CHECK (price >= 0),
 
     -- Short human-readable explanation, e.g. 'Offer within limits'.
     reason      TEXT,
 
-    -- Which rule produced the decision, e.g. 'accept_within_limits'.
-    -- Lets us count and debug decisions by rule. The list of names is still
-    -- to be agreed with Daniel so the logs stay consistent.
-    rule_fired  TEXT NOT NULL,
+    -- Which rule produced the decision ("rule_fired" in the OUT JSON).
+    -- Fixed list agreed with Daniel, so the agent and the backend use the same
+    -- names and the logs can be counted by rule:
+    --   accept_within_limits     : offer is inside the user's limit
+    --   reject_above_max         : buyer side, offer above max_price
+    --   reject_below_min         : seller side, offer below min_price
+    --   reject_expired           : the negotiation has expired
+    --   reject_currency_mismatch : offer currency differs from the negotiation's
+    -- A new rule means adding its name here with one ALTER TABLE.
+    rule_fired  TEXT NOT NULL CHECK (rule_fired IN (
+                    'accept_within_limits',
+                    'reject_above_max',
+                    'reject_below_min',
+                    'reject_expired',
+                    'reject_currency_mismatch')),
 
     -- The exact JSON sent to the agent and the exact JSON it returned.
     -- JSONB stores JSON in a binary form Postgres can search inside.
@@ -220,7 +240,7 @@ CREATE TABLE agent_decisions (
     -- When the decision was made (logging; set automatically).
     created_at  TIMESTAMPTZ NOT NULL DEFAULT now(),
 
-    -- RULE: an accept or a counter must say at what price.
+    -- RULE: an accept must say at what price.
     -- Read it as: "either the act is reject, or a price is given".
     CONSTRAINT price_needed CHECK (act = 'reject' OR price IS NOT NULL)
 );
@@ -253,6 +273,6 @@ COMMENT ON COLUMN offers.turn IS
 COMMENT ON TABLE agent_decisions IS
     'The agent''s answer to one offer, with the full in/out JSON for logging and replay.';
 COMMENT ON COLUMN agent_decisions.rule_fired IS
-    'Name of the agent rule that produced the decision, e.g. accept_within_limits.';
+    'Rule that produced the decision; one of the fixed names agreed with the agent.';
 
 COMMIT;
